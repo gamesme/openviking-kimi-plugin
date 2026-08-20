@@ -1,0 +1,79 @@
+{
+  "name": "openviking-memory",
+  "version": "0.1.0",
+  "description": "Long-term semantic memory for Kimi Code CLI, powered by OpenViking. Auto-recall relevant memories before every prompt and capture important information during conversations.",
+  "keywords": [
+    "memory",
+    "openviking",
+    "semantic-search",
+    "long-term-memory",
+    "context-engine"
+  ],
+  "author": "OpenViking",
+  "license": "Apache-2.0",
+  "interface": {
+    "displayName": "OpenViking Memory",
+    "shortDescription": "Long-term semantic memory powered by OpenViking",
+    "longDescription": "Recalls relevant memories from OpenViking before every prompt, captures conversation turns into a persistent OpenViking session, and exposes the OpenViking MCP tools through a local stdio proxy.",
+    "developerName": "OpenViking",
+    "websiteURL": "https://github.com/volcengine/OpenViking"
+  },
+  "skills": [
+    "./skills"
+  ],
+  "commands": "./commands",
+  "sessionStart": {
+    "skill": "openviking-memory"
+  },
+  "mcpServers": {
+    "openviking": {
+      "command": "node",
+      "args": ["./servers/mcp-proxy.mjs"]
+    }
+  },
+  "hooks": [
+    {
+      "event": "SessionStart",
+      "command": "node ./hooks/scripts/session-start.mjs",
+      "timeout": 120
+    },
+    {
+      "event": "UserPromptSubmit",
+      "command": "node ./hooks/scripts/auto-recall.mjs",
+      "timeout": 60
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Read|Glob|Grep",
+      "command": "node ./hooks/scripts/uri-guard.mjs",
+      "timeout": 5
+    },
+    {
+      "event": "Stop",
+      "command": "node ./hooks/scripts/auto-capture.mjs",
+      "timeout": 45
+    },
+    {
+      "event": "PreCompact",
+      "matcher": "manual|auto",
+      "command": "node ./hooks/scripts/pre-compact.mjs",
+      "timeout": 30
+    },
+    {
+      "event": "SessionEnd",
+      "matcher": "exit|archive",
+      "command": "node ./hooks/scripts/session-end.mjs",
+      "timeout": 30
+    },
+    {
+      "event": "SubagentStart",
+      "command": "node ./hooks/scripts/subagent-start.mjs",
+      "timeout": 10
+    },
+    {
+      "event": "SubagentStop",
+      "command": "node ./hooks/scripts/subagent-stop.mjs",
+      "timeout": 45
+    }
+  ]
+}
