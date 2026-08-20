@@ -55,7 +55,7 @@ function approve() {
 
 function captureStateName(sessionId) {
   const safe = String(sessionId || "unknown").replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `capture-${safe}.json`;
+  return `kimi-capture-${safe}.json`;
 }
 
 function loadState(sessionId) {
@@ -76,7 +76,7 @@ async function reconcileKnownFailedCapture(sessionId, ovSessionId, state) {
     return;
   }
 
-  const lastCapture = readJsonState("last-capture.json");
+  const lastCapture = readJsonState("kimi-last-capture.json");
   if (
     lastCapture?.kimi_session_id !== sessionId
     || lastCapture?.ov_session_id !== ovSessionId
@@ -382,7 +382,7 @@ async function main() {
     }
     saveState(sessionId, { ...state, byteOffset: parsed.byteOffset });
     log("state_update", { newByteOffset: parsed.byteOffset, reason: "pending_queued" });
-    writeJsonState("last-capture.json", {
+    writeJsonState("kimi-last-capture.json", {
       turns_captured: 0,
       turns_queued: result.queued,
       turns_failed: 0,
@@ -419,7 +419,7 @@ async function main() {
       "capture_write",
       "some turns were neither sent nor queued; state not advanced",
     );
-    writeJsonState("last-capture.json", {
+    writeJsonState("kimi-last-capture.json", {
       turns_captured: result.ok,
       turns_queued: result.queued,
       turns_failed: result.failed + result.enqueueFailed,
@@ -473,10 +473,10 @@ async function main() {
   }
 
   // Snapshot for the /ov status command. Lives across sessions; the status
-  // report reads it alongside last-recall.json to show pending/committed
+  // report reads it alongside kimi-last-recall.json to show pending/committed
   // counts. commit_count is the running total of archives this session has
   // produced — distinct from `committed` (whether THIS turn triggered one).
-  writeJsonState("last-capture.json", {
+  writeJsonState("kimi-last-capture.json", {
     turns_captured: result.ok,
     turns_queued: result.queued,
     turns_failed: result.failed,
@@ -494,9 +494,9 @@ async function main() {
   // hitting the server again. Resets on date rollover.
   if (committed) {
     const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD, UTC
-    const prior = readJsonState("daily-stats.json") || {};
+    const prior = readJsonState("kimi-daily-stats.json") || {};
     const archives = prior.date === today ? Number(prior.archives || 0) + 1 : 1;
-    writeJsonState("daily-stats.json", { date: today, archives });
+    writeJsonState("kimi-daily-stats.json", { date: today, archives });
   }
 
   approve();

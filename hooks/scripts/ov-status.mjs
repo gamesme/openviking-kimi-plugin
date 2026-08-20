@@ -78,7 +78,7 @@ async function main() {
   console.log("");
 
   // 2. Last session-start injection
-  const lastInjectPath = join(homedir(), ".openviking", "last_inject.md");
+  const lastInjectPath = join(homedir(), ".openviking", "kimi-last-inject.md");
   let injSize = null, injMtime = null;
   try {
     const st = statSync(lastInjectPath);
@@ -92,7 +92,7 @@ async function main() {
   }
 
   // 3. Last auto-recall / auto-capture
-  const recall = readJsonState("last-recall.json");
+  const recall = readJsonState("kimi-last-recall.json");
   if (recall) {
     const used = recall.tokens_used ?? 0;
     const budget = recall.tokens_budget ?? 0;
@@ -103,7 +103,7 @@ async function main() {
   } else {
     console.log("Last auto-recall: (none yet)");
   }
-  const capture = readJsonState("last-capture.json");
+  const capture = readJsonState("kimi-last-capture.json");
   if (capture) {
     console.log(
       `Last auto-capture: ${fmtAge(capture.ts)} — ${capture.turns_captured ?? 0} turns, ` +

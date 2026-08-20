@@ -17,7 +17,7 @@
  *      OPENVIKING_RESUME_CONTEXT_BUDGET tokens. It re-hydrates context lost
  *      when the Kimi session was restored.
  *
- * The composed payload is mirrored to ~/.openviking/last_inject.md for audit.
+ * The composed payload is mirrored to ~/.openviking/kimi-last-inject.md for audit.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -77,7 +77,7 @@ function formatArchiveSection(sessionCtx) {
 
 function writeLastInject(content) {
   try {
-    const path = join(homedir(), ".openviking", "last_inject.md");
+    const path = join(homedir(), ".openviking", "kimi-last-inject.md");
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content, "utf-8");
   } catch {
@@ -156,7 +156,7 @@ async function main() {
   // One-shot signal for the /ov status report (written on every
   // resume/compact, regardless of whether OV had archive content to inject).
   if (source === "resume" || source === "compact") {
-    writeJsonState("last-session-event.json", {
+    writeJsonState("kimi-last-session-event.json", {
       source,
       kimi_session_id: sessionId,
       ov_session_id: ovSessionId,

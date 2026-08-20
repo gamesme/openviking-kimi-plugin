@@ -24,7 +24,7 @@
 import { isPluginEnabled, loadConfig } from "./config.mjs";
 import { createLogger } from "./debug-log.mjs";
 import { deriveOvSessionId, isBypassed, makeFetchJSON } from "./lib/ov-session.mjs";
-import { writeJsonState } from "./lib/state.mjs";
+import { statePath, writeJsonState } from "./lib/state.mjs";
 import { createHostCompressor } from "./lib/host-compressor.mjs";
 import { buildServerAssembledBlock } from "./shared/recall-core.mjs";
 
@@ -305,6 +305,10 @@ async function recallViaServerAssembly(query, actorPeerId = "", sessionId = "") 
     log,
     runCompressor,
     localCompressorAvailable: Boolean(runCompressor),
+    // Host-isolated cache paths (D-5): the shared core would otherwise
+    // default to unprefixed names in the shared state dir.
+    legacyCachePath: statePath("kimi-context-face.json"),
+    digestCachePath: statePath("kimi-recall-digest.json"),
   });
 }
 
@@ -317,7 +321,7 @@ async function main() {
   // Snapshot state for the /ov status command. Always written, even on
   // early-exit branches, so the report reflects the latest turn rather than
   // stale data from the previous run.
-  const writeRecallState = (extra) => writeJsonState("last-recall.json", {
+  const writeRecallState = (extra) => writeJsonState("kimi-last-recall.json", {
     server_url: cfg.baseUrl,
     latency_ms: Date.now() - t0,
     ...extra,

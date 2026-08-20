@@ -42,7 +42,7 @@ function approve() {
 
 export function subagentStateName(subagentId) {
   const safe = String(subagentId).replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `subagent-${safe}.json`;
+  return `kimi-subagent-${safe}.json`;
 }
 
 /** Defensive extraction of the subagent id/name from the hook payload. */
