@@ -47,13 +47,18 @@ import { join } from "node:path";
 const DEFAULT_TOOL_OUTPUT_MAX_CHARS = 1000000;
 
 /**
- * Root of Kimi Code session storage. Override via OPENVIKING_KIMI_SESSIONS_DIR
+ * Root of Kimi Code session storage. Honors KIMI_CODE_HOME (the CLI's data
+ * dir, also passed to plugin hook processes) and OPENVIKING_KIMI_SESSIONS_DIR
  * (used by tests against synthetic fixtures).
  */
 export function kimiSessionsDir() {
   const override = process.env.OPENVIKING_KIMI_SESSIONS_DIR;
   if (override && override.trim()) {
     return override.trim().replace(/^~(?=$|\/)/, homedir());
+  }
+  const kimiHome = process.env.KIMI_CODE_HOME;
+  if (kimiHome && kimiHome.trim()) {
+    return join(kimiHome.trim().replace(/^~(?=$|\/)/, homedir()), "sessions");
   }
   return join(homedir(), ".kimi-code", "sessions");
 }
