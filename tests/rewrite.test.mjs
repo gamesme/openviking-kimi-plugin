@@ -330,14 +330,83 @@ test("MEDIUM-1: readJsonState treats a mis-claimed foreign snapshot as absent", 
   // file whose content is actually Claude's.
   writeFileSync(join(stateDir, "kimi-last-capture.json"),
     JSON.stringify({ ov_session_id: "cc-9750e370", cc_session_id: "9750e370", turns_captured: 9 }));
-  writeFileSync(join(stateDir, "kimi-last-recall.json"),
-    JSON.stringify({ count: 2, kimi_session_id: "s-real" }));
+  // Own payload in the real write-path shape (both session fields present) —
+  // the shape that HIGH-1 proved the guard must not trip over.
+  const ownRecall = { count: 2, kimi_session_id: "s-real", ov_session_id: "kimi-s-real" };
+  writeFileSync(join(stateDir, "kimi-last-recall.json"), JSON.stringify(ownRecall));
 
   process.env.OPENVIKING_HOME = sandbox;
   const state = await import(join(SCRIPTS, "lib", "state.mjs") + `?t=${Date.now()}`);
 
   assert.equal(state.readJsonState("kimi-last-capture.json"), null,
     "foreign payload under a kimi-* name must read as absent");
-  assert.deepEqual(state.readJsonState("kimi-last-recall.json"), { count: 2, kimi_session_id: "s-real" },
+  assert.deepEqual(state.readJsonState("kimi-last-recall.json"), ownRecall,
     "own payload still reads normally");
+});
+
+test("HIGH-1: own last-capture payload (real write-path shape) reads back, never null", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-ownpayload-"));
+  const stateDir = join(sandbox, "state");
+  mkdirSync(stateDir, { recursive: true });
+  // Exact shape auto-capture.mjs writes at all three sites: BOTH ov_session_id
+  // (kimi- prefixed) AND kimi_session_id present.
+  const own = {
+    turns_captured: 2,
+    turns_queued: 0,
+    turns_failed: 0,
+    pending_tokens: 0,
+    commit_threshold: 20000,
+    committed: false,
+    commit_count: 0,
+    total_message_count: 0,
+    ov_session_id: "kimi-session_real-1",
+    kimi_session_id: "session_real-1",
+    ts: Date.now(),
+  };
+  writeFileSync(join(stateDir, "kimi-last-capture.json"), JSON.stringify(own));
+  const ownEvent = { source: "resume", kimi_session_id: "session_real-1", ov_session_id: "kimi-session_real-1", had_context: true };
+  writeFileSync(join(stateDir, "kimi-last-session-event.json"), JSON.stringify(ownEvent));
+
+  process.env.OPENVIKING_HOME = sandbox;
+  const state = await import(join(SCRIPTS, "lib", "state.mjs") + `?t=${Date.now()}`);
+
+  assert.deepEqual(state.readJsonState("kimi-last-capture.json"), own,
+    "own capture snapshot must NOT be misjudged as foreign");
+  assert.deepEqual(state.readJsonState("kimi-last-session-event.json"), ownEvent,
+    "own session-event snapshot must NOT be misjudged as foreign");
+});
+
+test("HIGH-1: reconcileKnownFailedCapture rewinds after a failed capture", async () => {
+  const { server, requests, port } = await startRecordingServer();
+  const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-reconcile-"));
+  try {
+    const sessionId = "reconcile-1";
+    writeWire(sandbox, sessionId, "first attempt content", "first answer");
+    const wirePath = join(sandbox, "kimi-sessions", "wd_test", `session_${sessionId}`, "agents", "main", "wire.jsonl");
+    const wireSize = readFileSync(wirePath).length;
+
+    // Seed the exact on-disk state a failed capture leaves behind: cursor
+    // fully advanced, and last-capture saying every turn failed to send.
+    const stateDir = join(sandbox, "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, `kimi-capture-${sessionId}.json`), JSON.stringify({ byteOffset: wireSize }));
+    writeFileSync(join(stateDir, "kimi-last-capture.json"), JSON.stringify({
+      turns_captured: 0,
+      turns_queued: 0,
+      turns_failed: 2,
+      ov_session_id: `kimi-${sessionId}`,
+      kimi_session_id: sessionId,
+    }));
+
+    const { code, stderr } = await runHook("auto-capture.mjs", {
+      stdin: JSON.stringify({ hook_event_name: "Stop", session_id: sessionId, cwd: "/tmp" }),
+      env: baseEnv(port, sandbox),
+    });
+    assert.equal(code, 0, stderr);
+    const messages = batchMessageBodies(requests, sessionId);
+    assert.ok(messages.length > 0,
+      "reconcile must rewind the cursor and re-send the turns the failed capture lost");
+  } finally {
+    server.close();
+  }
 });

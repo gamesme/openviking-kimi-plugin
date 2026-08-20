@@ -79,10 +79,17 @@ export function looksLikeKimiPayload(parsed) {
  * an ov_session_id with a non-kimi prefix. Used on the read path so a file
  * that was mis-claimed in the past reads as absent instead of leaking
  * another host's snapshot into our status views.
+ *
+ * ov_session_id / ovSessionId are EXCLUDED from the generic `*_session_id`
+ * scan: they match the suffix too, but the dedicated prefix check below is
+ * their proper judge — our own payloads always carry ov_session_id with the
+ * kimi- prefix, and scanning them generically misjudges every own snapshot
+ * as foreign (HIGH-1).
  */
 export function looksLikeForeignPayload(parsed) {
   if (!parsed || typeof parsed !== "object") return false;
   for (const key of Object.keys(parsed)) {
+    if (key === "ov_session_id" || key === "ovSessionId") continue;
     if (key.endsWith("_session_id") && key !== "kimi_session_id") return true;
   }
   const ovId = parsed.ov_session_id || parsed.ovSessionId || "";
