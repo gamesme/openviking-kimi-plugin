@@ -48,7 +48,7 @@ curl http://localhost:1933/health   # 或你的远程地址
 ## 工作原理
 
 - **召回** — 每个用户 prompt 都会触发一次 OpenViking 搜索;最佳结果以 `<openviking-context>` 块注入上下文(Kimi 在 hook 以 exit 0 结束时把 stdout 追加进会话上下文)。
-- **捕获** — 每轮结束后(Stop hook),插件增量解析会话的 `wire.jsonl`(`~/.kimi-code/sessions/<wd_*>/session_<id>/agents/main/wire.jsonl`),把新的用户/助手轮次推入持久 OV 会话 `kimi-<session_id>`。当服务端报告的 pending tokens 超过 `commitTokenThreshold`(默认 20000)时触发 commit,OV 在后台提取长期记忆。
+- **捕获** — 每轮结束后(Stop hook),插件增量解析会话的 `wire.jsonl`(`~/.kimi-code/sessions/<wd_*>/session_<id>/agents/main/wire.jsonl`),把新的用户/助手轮次推入持久 OV 会话 `kimi-<session_id>`。到不了 Stop 的轮次——被打断(Interrupt hook)或报错(StopFailure hook)——走同一条捕获路径,并打上终止原因标记。当服务端报告的 pending tokens 超过 `commitTokenThreshold`(默认 20000)时触发 commit,OV 在后台提取长期记忆。
 - **MCP 工具** — 清单声明了本地 stdio MCP server(`servers/mcp-proxy.mjs`),把 JSON-RPC 转发到 OpenViking 服务器的 `/mcp` 端点,模型可按需调用 `find` / `search` / `read` / `remember` / `add_resource` 等工具。
 
 ## Hook 事件对照表
@@ -59,10 +59,39 @@ curl http://localhost:1933/health   # 或你的远程地址
 | `UserPromptSubmit` | `auto-recall.mjs`          | 60s   | 搜索 OV → 排序 → 在 token 预算内打印 `<openviking-context>` 块 |
 | `PreToolUse`       | `uri-guard.mjs`            | 5s    | matcher `Read\|Glob\|Grep`:拦截对 `viking://` URI 的文件系统访问,引导改用 MCP 工具 |
 | `Stop`             | `auto-capture.mjs`         | 45s   | 增量解析 wire.jsonl → 推送新轮次 → 超阈值 commit(异步 detach) |
+| `Interrupt`        | `abend-capture.mjs`        | 45s   | 用户打断时 `Stop` 不会触发——捕获被打断的轮次,打上 `interrupt (<reason>)` 标记 |
+| `StopFailure`      | `abend-capture.mjs`        | 45s   | 捕获报错的轮次,打上 `stop_failure (<error_type>)` 标记 |
 | `PreCompact`       | `pre-compact.mjs`          | 30s   | 在 Kimi 重写上下文前同步 commit |
 | `SessionEnd`       | `session-end.mjs`          | 30s   | 最终 commit(异步 detach) |
 | `SubagentStart`    | `subagent-start.mjs`       | 10s   | 为子代理派生隔离的 OV 会话 id,落盘起始状态 |
 | `SubagentStop`     | `subagent-stop.mjs`        | 45s   | 读子代理 wire.jsonl → 推入隔离会话 → commit(异步 detach) |
+
+### 全量事件覆盖(Kimi Code 0.38.0)
+
+0.38.0 运行时暴露 20 个 hook 事件(依据二进制 `agent-core-v2` 的 `HOOK_EVENT_TYPES` 与官方文档核实)。本插件接 10 个,其余 10 个有意不接:
+
+| 事件                  | 接了 | 理由 |
+|-----------------------|------|------|
+| `SessionStart`        | ✓ | 注入画像 + 归档 |
+| `UserPromptSubmit`    | ✓ | 自动召回 |
+| `PreToolUse`          | ✓ | viking:// URI 拦截 |
+| `Stop`                | ✓ | 增量捕获 |
+| `Interrupt`           | ✓ | 被打断的轮次永远到不了 `Stop`(`runStop` 首行即 `throwIfAborted`) |
+| `StopFailure`         | ✓ | 报错的轮次同样到不了 `Stop` |
+| `PreCompact`          | ✓ | 上下文重写前 commit |
+| `SessionEnd`          | ✓ | 最终 commit |
+| `SubagentStart`       | ✓ | 子代理会话初始化 |
+| `SubagentStop`        | ✓ | 子代理记录捕获 |
+| `PostToolUse`         | — | Kimi 中仅观测(经 `fireAndForget` 触发,结果被丢弃)——Claude 版的 skill-experience 注入没有进入上下文的通道,接了也是死代码。见「与 Claude Code 版的差异」 |
+| `PostToolUseFailure`  | — | 工具失败已从 `wire.jsonl` 捕获(`tool.result` 带 `is_error`),再接会重复 |
+| `PermissionRequest`   | — | 审批提示不是对话内容,无记忆价值 |
+| `PermissionResult`    | — | 同上 |
+| `UserPromptQueued`    | — | 排队的 prompt 会在其轮次运行时从 `wire.jsonl` 捕获,接了会重复 |
+| `TurnStarted`         | — | 轮次内容在结束时(`Stop`/`Interrupt`/`StopFailure`)捕获,开始事件没有增量 |
+| `TaskStarted`         | — | 后台任务生命周期噪音;任务输出会进 transcript,正常捕获 |
+| `SessionHeartbeat`    | — | 60 秒定时器仅在订阅后运行;它能捕获的内容轮次结束事件已全覆盖 |
+| `PostCompact`         | — | `PreCompact` 已 commit 待处理消息,两事件之间没有新内容 |
+| `Notification`        | — | 后台任务状态通知,无对话内容 |
 
 ## 配置
 
@@ -87,10 +116,9 @@ stdio MCP 代理走同一条链路。
 | `OPENVIKING_API_KEY` / `OPENVIKING_BEARER_TOKEN` | API key,以 `Authorization: Bearer <key>` 发送     |
 | `OPENVIKING_ACCOUNT`                             | 多租户 account(`X-OpenViking-Account` 头)        |
 | `OPENVIKING_USER`                                | 多租户 user(`X-OpenViking-User` 头)              |
-| `OPENVIKING_PEER_ID`                             | 可选的稳定 peer,用于召回与捕获                    |
-| `OPENVIKING_WORKSPACE_PEER`                      | 默认从工作区路径推导 peer;设为 `0` 关闭           |
+| `OPENVIKING_PEER_ID`                             | 覆盖召回与捕获使用的 peer(默认 `kimi`)           |
 
-默认按工作区路径推导 peer:所有非字母数字字符转为 `-`(如 `/Users/x/Dev/OpenViking` → `-Users-x-Dev-OpenViking`),与其他 OpenViking 宿主插件保持一致。
+peer 身份是**钉死**的:`OPENVIKING_PEER_ID` → `ovcli.conf` 的 `plugin.kimi.peerId` → 内置默认值 `kimi`。绝不按工作目录推导——cwd 推导曾把记忆写进垃圾 peer(`-Users-gamesme`),该代码路径已整体移除。hooks 与 MCP 代理解析 peer 走同一条配置链,不会漂移。
 
 #### 召回调优
 
@@ -152,12 +180,14 @@ bypass 生效时,所有 hook 立即以 exit 0 返回,不接触 OpenViking。
 ## 与 Claude Code 版插件的差异
 
 - **注入契约** — Claude hook 返回 JSON `hookSpecificOutput.additionalContext`;Kimi 在 hook exit 0 时把 stdout 追加进会话。因此召回/session-start hook 直接打印纯文本,没有内容可注入时完全静默。
-- **会话记录来源** — Claude 传 `transcript_path`;Kimi 不传。捕获逻辑根据 payload 的 `session_id` 定位 `~/.kimi-code/sessions/*/session_<id>/agents/<agent>/wire.jsonl` 并做增量解析(字节偏移状态存于 `~/.openviking/state/capture-<id>.json`)。
+- **会话记录来源** — Claude 传 `transcript_path`;Kimi 不传。捕获逻辑根据 payload 的 `session_id` 定位 `~/.kimi-code/sessions/*/session_<id>/agents/<agent>/wire.jsonl` 并做增量解析(字节偏移状态存于 `~/.openviking/state/kimi-capture-<id>.json`)。
+- **被打断 / 报错的轮次** — Kimi 的 `Stop` 对打断或报错的轮次不会触发,运行时会改发 `Interrupt` / `StopFailure`。Claude Code 没有这两个事件,所以 Claude 版会静默丢掉这些轮次;本插件通过 `abend-capture.mjs` 捕获它们并打上终止原因标记。
+- **状态隔离** — `~/.openviking/state/` 由多家宿主插件共用,而 Kimi 不提供插件专属数据目录,因此本插件写的每个状态文件都带 `kimi-` 前缀(旧的未前缀文件会在首次运行时无损迁移)。
 - **OV 会话前缀** — `kimi-<session_id>`(子代理:`kimi-<id>__subagent-<name>`),替代 `cc-<id>`。
 - **遗留配置块** — `ov.conf` 的 `kimi_code` / `ovcli.conf` 的 `plugin.kimi`,替代 `claude_code`。
 - **宿主压缩器** — 摘要压缩调用 `kimi -p` 替代 `claude -p`。
 - **无状态栏** — Kimi TUI 不支持自定义 statusline;按需用 `/ov` 查看同等信息。
-- **skill-experience hook** — Claude 版的 PostToolUse `Read(SKILL.md)` 经验注入未移植。
+- **skill-experience hook** — Claude 版的 PostToolUse `Read(SKILL.md)` 经验注入**有意不移植**:Kimi 的 `PostToolUse` 仅观测(运行时经 `fireAndForget` 触发并丢弃结果,已在 0.38.0 二进制中核实),注入的内容永远进不了会话。没有投递通道,这个功能就是死代码。
 
 ## 调试
 
@@ -193,6 +223,7 @@ openviking-kimi-plugin/
 │   ├── debug-log.mjs        # ~/.openviking/logs/kimi-hooks.log 日志助手
 │   ├── auto-recall.mjs      # UserPromptSubmit
 │   ├── auto-capture.mjs     # Stop
+│   ├── abend-capture.mjs    # Interrupt + StopFailure
 │   ├── session-start.mjs    # SessionStart
 │   ├── pre-compact.mjs      # PreCompact
 │   ├── session-end.mjs      # SessionEnd
@@ -204,8 +235,9 @@ openviking-kimi-plugin/
 │   │   ├── ov-session.mjs   # OV HTTP 客户端 + 会话助手 + bypass 检查
 │   │   ├── transcript.mjs   # wire.jsonl 定位 + 增量解析
 │   │   ├── host-compressor.mjs # kimi -p 摘要压缩器
+│   │   ├── main-guard.mjs   # 基于 realpath 的入口判断
 │   │   ├── async-writer.mjs # 后台 worker 助手(re-export)
-│   │   ├── pending-queue.mjs / profile-inject.mjs / workspace-peer.mjs / state.mjs
+│   │   ├── pending-queue.mjs / profile-inject.mjs / state.mjs(kimi- 前缀,自迁移)
 │   └── shared/              # 来自 OpenViking memory-plugin-shared 的宿主无关模块
 ├── skills/openviking-memory/SKILL.md  # sessionStart skill
 ├── commands/ov.md           # /openviking-memory:ov 状态命令

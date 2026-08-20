@@ -48,7 +48,7 @@ If hooks don't seem to fire, set `OPENVIKING_DEBUG=1` and check `~/.openviking/l
 ## How it works
 
 - **Recall** — every user prompt triggers a search against OpenViking; the best hits are injected as an `<openviking-context>` block (Kimi appends hook stdout to the conversation on exit 0).
-- **Capture** — after each turn (Stop hook), the plugin incrementally parses the session's `wire.jsonl` (`~/.kimi-code/sessions/<wd_*>/session_<id>/agents/main/wire.jsonl`) and pushes new user/assistant turns to a persistent OV session `kimi-<session_id>`. When server-reported pending tokens cross `commitTokenThreshold` (default 20000), the session is committed and OV extracts long-term memories in the background.
+- **Capture** — after each turn (Stop hook), the plugin incrementally parses the session's `wire.jsonl` (`~/.kimi-code/sessions/<wd_*>/session_<id>/agents/main/wire.jsonl`) and pushes new user/assistant turns to a persistent OV session `kimi-<session_id>`. Turns that never reach Stop — interrupted (Interrupt hook) or failed (StopFailure hook) — are captured the same way and tagged with the termination reason. When server-reported pending tokens cross `commitTokenThreshold` (default 20000), the session is committed and OV extracts long-term memories in the background.
 - **MCP tools** — the manifest declares a local stdio MCP server (`servers/mcp-proxy.mjs`) that forwards JSON-RPC to the OpenViking server's native `/mcp` endpoint, so the model can call `find` / `search` / `read` / `remember` / `add_resource` / … on demand.
 
 ## Hook event map
@@ -59,10 +59,41 @@ If hooks don't seem to fire, set `OPENVIKING_DEBUG=1` and check `~/.openviking/l
 | `UserPromptSubmit` | `auto-recall.mjs`          | 60s     | Search OV → rank → print `<openviking-context>` block within a token budget |
 | `PreToolUse`       | `uri-guard.mjs`            | 5s      | Matcher `Read\|Glob\|Grep`: deny filesystem access to `viking://` URIs, point at the MCP tools |
 | `Stop`             | `auto-capture.mjs`         | 45s     | Incrementally parse wire.jsonl → push new turns → commit over threshold (async-detached) |
+| `Interrupt`        | `abend-capture.mjs`        | 45s     | `Stop` never fires on user interrupts — capture the broken turn, tagged `interrupt (<reason>)` |
+| `StopFailure`      | `abend-capture.mjs`        | 45s     | Capture the errored turn, tagged `stop_failure (<error_type>)` |
 | `PreCompact`       | `pre-compact.mjs`          | 30s     | Synchronous commit before Kimi rewrites the context |
 | `SessionEnd`       | `session-end.mjs`          | 30s     | Final commit (async-detached) |
 | `SubagentStart`    | `subagent-start.mjs`       | 10s     | Derive isolated OV session id for the subagent, persist start state |
 | `SubagentStop`     | `subagent-stop.mjs`        | 45s     | Read subagent wire.jsonl → push to isolated session → commit (async-detached) |
+
+### Full event coverage (Kimi Code 0.38.0)
+
+The 0.38.0 runtime exposes 20 hook events (verified against the binary's
+`HOOK_EVENT_TYPES` in `agent-core-v2` and the official docs). The plugin
+hooks 10; the other 10 are deliberately not hooked:
+
+| Event                 | Hooked | Why / why not |
+|-----------------------|--------|---------------|
+| `SessionStart`        | ✓ | Profile + archive injection |
+| `UserPromptSubmit`    | ✓ | Auto-recall |
+| `PreToolUse`          | ✓ | viking:// URI guard |
+| `Stop`                | ✓ | Incremental capture |
+| `Interrupt`           | ✓ | Interrupted turns never reach `Stop` (`runStop` starts with `throwIfAborted`) |
+| `StopFailure`         | ✓ | Errored turns never reach `Stop` |
+| `PreCompact`          | ✓ | Commit before context rewrite |
+| `SessionEnd`          | ✓ | Final commit |
+| `SubagentStart`       | ✓ | Subagent OV session setup |
+| `SubagentStop`        | ✓ | Subagent transcript capture |
+| `PostToolUse`         | — | Observation-only in Kimi (fired via `fireAndForget`, results discarded) — the Claude plugin's skill-experience injection has no channel to reach the context, so there is nothing useful to do here. See "Differences from the Claude Code plugin". |
+| `PostToolUseFailure`  | — | Tool failures are already captured from `wire.jsonl` (`tool.result` with `is_error`); the hook would duplicate them |
+| `PermissionRequest`   | — | Approval prompts are not conversation content; no memory value |
+| `PermissionResult`    | — | Same as above |
+| `UserPromptQueued`    | — | The queued prompt is captured from `wire.jsonl` when its turn runs; hooking it would duplicate the user message |
+| `TurnStarted`         | — | Turn content is captured at turn end (`Stop`/`Interrupt`/`StopFailure`); a turn-start event adds nothing |
+| `TaskStarted`         | — | Background-task lifecycle noise; task output enters the transcript and is captured normally |
+| `SessionHeartbeat`    | — | 60s timer exists only when hooked; everything it could capture is already covered by turn-end events |
+| `PostCompact`         | — | `PreCompact` already committed pending messages; nothing new exists between the two events |
+| `Notification`        | — | Background-task status pings; no conversation content |
 
 ## Configuration
 
@@ -87,10 +118,9 @@ The same chain drives the stdio MCP proxy.
 | `OPENVIKING_API_KEY` / `OPENVIKING_BEARER_TOKEN` | API key; sent as `Authorization: Bearer <key>`     |
 | `OPENVIKING_ACCOUNT`                             | Multi-tenant account (`X-OpenViking-Account`)      |
 | `OPENVIKING_USER`                                | Multi-tenant user (`X-OpenViking-User`)            |
-| `OPENVIKING_PEER_ID`                             | Optional stable peer for recall and capture        |
-| `OPENVIKING_WORKSPACE_PEER`                      | Derive a peer from the workspace path; `0` disables |
+| `OPENVIKING_PEER_ID`                             | Override the peer for recall and capture (default `kimi`) |
 
-By default the plugin derives a peer from the workspace path: every non-letter-or-digit character becomes `-` (e.g. `/Users/x/Dev/OpenViking` → `-Users-x-Dev-OpenViking`), the same rule the other OpenViking harness plugins use.
+The peer identity is **pinned**: `OPENVIKING_PEER_ID` → `plugin.kimi.peerId` in `ovcli.conf` → built-in default `kimi`. It is never derived from the working directory — a cwd-derived fallback once wrote memories into a garbage peer (`-Users-gamesme`) and has been removed entirely. Hooks and the MCP proxy resolve the peer through the same config chain, so they cannot drift.
 
 #### Recall tuning
 
@@ -152,12 +182,14 @@ When bypass is active, every hook exits 0 immediately without contacting OpenVik
 ## Differences from the Claude Code plugin
 
 - **Injection contract** — Claude hooks return JSON `hookSpecificOutput.additionalContext`; Kimi appends the hook's stdout to the conversation on exit 0. The recall/session-start hooks therefore print plain text and stay completely silent when there is nothing to inject.
-- **Transcript source** — Claude passes `transcript_path`; Kimi does not. Capture locates `~/.kimi-code/sessions/*/session_<id>/agents/<agent>/wire.jsonl` from the payload's `session_id` and parses it incrementally (byte-offset state in `~/.openviking/state/capture-<id>.json`).
+- **Transcript source** — Claude passes `transcript_path`; Kimi does not. Capture locates `~/.kimi-code/sessions/*/session_<id>/agents/<agent>/wire.jsonl` from the payload's `session_id` and parses it incrementally (byte-offset state in `~/.openviking/state/kimi-capture-<id>.json`).
+- **Interrupted / failed turns** — Kimi's `Stop` hook never fires for interrupted or errored turns; the runtime fires `Interrupt` / `StopFailure` instead. Claude Code has no such events, so the Claude plugin silently loses those turns; this plugin captures them via `abend-capture.mjs` and tags them with the termination reason.
+- **State isolation** — `~/.openviking/state/` is shared across harness plugins and Kimi provides no per-plugin data directory, so every state file this plugin writes carries a `kimi-` prefix (legacy unprefixed files are migrated losslessly on first run).
 - **OV session prefix** — `kimi-<session_id>` (subagents: `kimi-<id>__subagent-<name>`) instead of `cc-<id>`.
 - **Legacy config block** — `kimi_code` in `ov.conf` / `plugin.kimi` in `ovcli.conf` instead of `claude_code`.
 - **Host compressor** — digest compression shells out to `kimi -p` instead of `claude -p`.
 - **No statusline** — Kimi's TUI has no custom statusline API; `/ov` covers the same ground on demand.
-- **Skill-experience hook** — the Claude plugin's PostToolUse `Read(SKILL.md)` experience injection is not ported.
+- **Skill-experience hook** — the Claude plugin's PostToolUse `Read(SKILL.md)` experience injection is **not ported, by design**: Kimi's `PostToolUse` is observation-only (the runtime fires it via `fireAndForget` and discards the result, verified in the 0.38.0 binary), so injected context would never reach the conversation. Without a delivery channel the feature would be dead code.
 
 ## Debugging
 
@@ -193,6 +225,7 @@ openviking-kimi-plugin/
 │   ├── debug-log.mjs        # log helper for ~/.openviking/logs/kimi-hooks.log
 │   ├── auto-recall.mjs      # UserPromptSubmit
 │   ├── auto-capture.mjs     # Stop
+│   ├── abend-capture.mjs    # Interrupt + StopFailure
 │   ├── session-start.mjs    # SessionStart
 │   ├── pre-compact.mjs      # PreCompact
 │   ├── session-end.mjs      # SessionEnd
@@ -204,8 +237,9 @@ openviking-kimi-plugin/
 │   │   ├── ov-session.mjs   # OV HTTP client + session helpers + bypass check
 │   │   ├── transcript.mjs   # wire.jsonl locator + incremental parser
 │   │   ├── host-compressor.mjs # kimi -p digest compressor
+│   │   ├── main-guard.mjs   # realpath-based entry-point check
 │   │   ├── async-writer.mjs # detached-worker helper (re-export)
-│   │   ├── pending-queue.mjs / profile-inject.mjs / workspace-peer.mjs / state.mjs
+│   │   ├── pending-queue.mjs / profile-inject.mjs / state.mjs (kimi-prefixed, self-migrating)
 │   └── shared/              # harness-agnostic modules from OpenViking's memory-plugin-shared
 ├── skills/openviking-memory/SKILL.md  # sessionStart skill
 ├── commands/ov.md           # /openviking-memory:ov status command
