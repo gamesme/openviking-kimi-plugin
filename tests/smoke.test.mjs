@@ -77,6 +77,8 @@ function baseEnv(port, extra = {}) {
   const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-test-"));
   return {
     OPENVIKING_MEMORY_ENABLED: "1",
+    // Seal against the operator shell: an exported peer override must not leak in.
+    OPENVIKING_PEER_ID: "",
     OPENVIKING_URL: `http://127.0.0.1:${port}`,
     OPENVIKING_CONFIG_FILE: join(sandbox, "no-ov.conf"),
     OPENVIKING_CLI_CONFIG_FILE: join(sandbox, "no-ovcli.conf"),

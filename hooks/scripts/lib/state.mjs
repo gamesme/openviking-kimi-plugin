@@ -33,23 +33,66 @@ export const HOST_PREFIX = "kimi-";
 const RETIRED_DIR = "kimi-retired";
 
 /**
- * Pre-isolation files this plugin used to write without a host prefix.
- * Exact names map to `${HOST_PREFIX}<name>`; prefixes cover the per-session
- * and per-subagent families. Anything matched here was unambiguously written
- * by this plugin (the Claude plugin writes the same names — it recreates its
- * own on its next run, so claiming them loses nothing).
+ * Pre-isolation legacy names fall into three ownership classes:
+ *
+ *   1. CLAIM BY PREFIX — "capture-" / "subagent-": verifiably kimi-only.
+ *      Claude's per-session cursors live in tmpdir()/openviking-cc-capture-state
+ *      (not this shared dir) and Grok's carry a grok- prefix, so anything in
+ *      these families here was written by this plugin.
+ *
+ *   2. CLAIM ONLY WITH POSITIVE PROOF — the shared "last-*.json" snapshots:
+ *      the Claude plugin writes the very same names, so the filename alone
+ *      proves nothing (on 2026-08-20 a by-name claim moved Claude's
+ *      last-capture.json / last-recall.json — cc_session_id and all — into
+ *      the kimi- namespace). These are claimed only when the payload itself
+ *      carries kimi ownership evidence (looksLikeKimiPayload).
+ *
+ *   3. NEVER CLAIM — daily-stats.json / context-face.json /
+ *      recall-digest.json: no ownership markers exist in their payloads, so
+ *      there is no way to prove who wrote them. Left in place; this plugin
+ *      rebuilds its own kimi-prefixed copies on the next run. Losing one
+ *      snapshot is harmless, claiming someone else's is not.
  */
-const LEGACY_EXACT_NAMES = [
+const LEGACY_PREFIXES = ["capture-", "subagent-"];
+const LEGACY_SNIFFED_NAMES = [
   "last-recall.json",
   "last-capture.json",
   "last-session-event.json",
-  "daily-stats.json",
-  "context-face.json",
-  "recall-digest.json",
 ];
-const LEGACY_PREFIXES = ["capture-", "subagent-"];
 /** The cwd-derived workspace-peer mechanism was abolished (D-1); its state is retired, not migrated. */
 const RETIRED_PREFIXES = ["ws-peer-"];
+
+/**
+ * Positive proof that a JSON state payload belongs to this plugin:
+ * a kimi_session_id field, or an ov_session_id with the kimi- session prefix.
+ */
+export function looksLikeKimiPayload(parsed) {
+  if (!parsed || typeof parsed !== "object") return false;
+  if (typeof parsed.kimi_session_id === "string" && parsed.kimi_session_id) return true;
+  const ovId = parsed.ov_session_id || parsed.ovSessionId || "";
+  return typeof ovId === "string" && ovId.startsWith(HOST_PREFIX);
+}
+
+/**
+ * Positive proof that a JSON state payload belongs to ANOTHER harness:
+ * a foreign `*_session_id` field (cc_session_id, grok_session_id, ...), or
+ * an ov_session_id with a non-kimi prefix. Used on the read path so a file
+ * that was mis-claimed in the past reads as absent instead of leaking
+ * another host's snapshot into our status views.
+ */
+export function looksLikeForeignPayload(parsed) {
+  if (!parsed || typeof parsed !== "object") return false;
+  for (const key of Object.keys(parsed)) {
+    if (key.endsWith("_session_id") && key !== "kimi_session_id") return true;
+  }
+  const ovId = parsed.ov_session_id || parsed.ovSessionId || "";
+  return typeof ovId === "string" && ovId !== "" && !ovId.startsWith(HOST_PREFIX);
+}
+
+/** Names whose payloads are ownership-sniffed on both migrate and read. */
+const SNIFFED_STATE_NAMES = new Set(
+  LEGACY_SNIFFED_NAMES.map((name) => HOST_PREFIX + name),
+);
 
 function ensureDir() {
   try {
@@ -63,10 +106,14 @@ function ensureDir() {
  * every file intact under either its old or its new name.
  *
  * Rules per legacy file:
- *   - prefixed target missing        → rename legacy onto the target
- *   - prefixed target already exists → park the legacy copy in kimi-retired/
- *   - ws-peer-*.json (retired)       → park in kimi-retired/
- * Nothing is ever deleted.
+ *   - ws-peer-*.json (retired)                     → park in kimi-retired/
+ *   - capture- / subagent- families                → claim (kimi-only, see above)
+ *   - last-*.json with positive kimi payload proof → claim
+ *   - last-*.json without it                       → leave in place, untouched
+ *   - anything else                                → leave in place, untouched
+ * When the prefixed target already exists, the proven-kimi legacy copy is
+ * parked in kimi-retired/ instead of overwriting (POSIX rename clobbers).
+ * Nothing is ever deleted, and nothing is claimed without proof.
  */
 export function migrateLegacyState() {
   let entries;
@@ -83,6 +130,17 @@ export function migrateLegacyState() {
     } catch { /* best effort */ }
   };
 
+  const claim = (name) => {
+    const target = join(STATE_DIR, HOST_PREFIX + name);
+    if (existsSync(target)) {
+      retire(name);
+      return;
+    }
+    try {
+      renameSync(join(STATE_DIR, name), target);
+    } catch { /* best effort */ }
+  };
+
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const name = entry.name;
@@ -91,17 +149,20 @@ export function migrateLegacyState() {
         retire(name);
         continue;
       }
-      const isLegacy = LEGACY_EXACT_NAMES.includes(name)
-        || LEGACY_PREFIXES.some((p) => name.startsWith(p));
-      if (!isLegacy) continue;
-      const target = join(STATE_DIR, HOST_PREFIX + name);
-      if (existsSync(target)) {
-        // Prefixed target already has data — park the legacy copy instead of
-        // overwriting (POSIX rename would silently clobber the target).
-        retire(name);
+      if (LEGACY_PREFIXES.some((p) => name.startsWith(p))) {
+        claim(name);
         continue;
       }
-      renameSync(join(STATE_DIR, name), target);
+      if (LEGACY_SNIFFED_NAMES.includes(name)) {
+        let parsed;
+        try {
+          parsed = JSON.parse(readFileSync(join(STATE_DIR, name), "utf-8"));
+        } catch {
+          continue; // unreadable — no proof, leave it alone
+        }
+        if (looksLikeKimiPayload(parsed)) claim(name);
+        // No positive proof either way → not ours to touch. Leave in place.
+      }
     } catch { /* best effort per file */ }
   }
 }
@@ -136,6 +197,11 @@ export function readJsonState(name, { maxAgeMs } = {}) {
     return null;
   }
   if (maxAgeMs && typeof parsed?.ts === "number" && Date.now() - parsed.ts > maxAgeMs) {
+    return null;
+  }
+  // A mis-claimed snapshot holding another host's data reads as absent —
+  // better to show "none yet" than someone else's numbers under our name.
+  if (SNIFFED_STATE_NAMES.has(name) && looksLikeForeignPayload(parsed)) {
     return null;
   }
   return parsed;

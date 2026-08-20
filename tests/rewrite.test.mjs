@@ -71,6 +71,8 @@ function runHook(script, { stdin, env = {}, cwd }) {
 function baseEnv(port, sandbox, extra = {}) {
   return {
     OPENVIKING_MEMORY_ENABLED: "1",
+    // Seal against the operator shell: an exported peer override must not leak in.
+    OPENVIKING_PEER_ID: "",
     OPENVIKING_URL: `http://127.0.0.1:${port}`,
     OPENVIKING_CONFIG_FILE: join(sandbox, "no-ov.conf"),
     OPENVIKING_CLI_CONFIG_FILE: join(sandbox, "no-ovcli.conf"),
@@ -184,14 +186,15 @@ test("D-2/D-3: Interrupt and StopFailure capture the turn with termination reaso
   }
 });
 
-test("D-5: legacy state files migrate losslessly, other hosts untouched", async () => {
+test("D-5: positively-owned legacy files migrate losslessly, prefixed foreign files untouched", async () => {
   const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-migrate-"));
   const stateDir = join(sandbox, "state");
   mkdirSync(stateDir, { recursive: true });
 
+  // Legacy files carrying positive kimi ownership evidence — claimed.
   const legacy = {
-    "last-recall.json": { count: 3, ts: 111 },
-    "last-capture.json": { turns_captured: 2, ts: 222 },
+    "last-recall.json": { count: 3, kimi_session_id: "s-legacy", ts: 111 },
+    "last-capture.json": { turns_captured: 2, kimi_session_id: "s-legacy", ov_session_id: "kimi-s-legacy", ts: 222 },
     "capture-session_abc.json": { byteOffset: 42 },
     "subagent-explore.json": { ovSessionId: "kimi-x__subagent-explore" },
     "ws-peer-session_old.json": { peerId: "-Users-gamesme", source: "workspace" },
@@ -199,10 +202,9 @@ test("D-5: legacy state files migrate losslessly, other hosts untouched", async 
   for (const [name, data] of Object.entries(legacy)) {
     writeFileSync(join(stateDir, name), JSON.stringify(data));
   }
-  // Both-exist case: prefixed target already present, legacy must be parked, not lost.
-  writeFileSync(join(stateDir, "kimi-daily-stats.json"), JSON.stringify({ date: "2026-08-20", archives: 5 }));
+  // Unmarked files are never claimed (covered by the MEDIUM-1 test) — they stay put.
   writeFileSync(join(stateDir, "daily-stats.json"), JSON.stringify({ date: "2026-08-19", archives: 4 }));
-  // Another host's files — must not be touched.
+  // Another host's prefixed files — must not be touched.
   writeFileSync(join(stateDir, "grok-capture-xyz.json"), JSON.stringify({ byteOffset: 7 }));
 
   // Importing state.mjs runs the migration. OPENVIKING_HOME must point at the
@@ -211,13 +213,11 @@ test("D-5: legacy state files migrate losslessly, other hosts untouched", async 
   await import(join(SCRIPTS, "lib", "state.mjs") + `?t=${Date.now()}`);
 
   const read = (name) => JSON.parse(readFileSync(join(stateDir, name), "utf8"));
-  assert.deepEqual(read("kimi-last-recall.json"), { count: 3, ts: 111 });
-  assert.deepEqual(read("kimi-last-capture.json"), { turns_captured: 2, ts: 222 });
+  assert.deepEqual(read("kimi-last-recall.json"), { count: 3, kimi_session_id: "s-legacy", ts: 111 });
+  assert.deepEqual(read("kimi-last-capture.json"), { turns_captured: 2, kimi_session_id: "s-legacy", ov_session_id: "kimi-s-legacy", ts: 222 });
   assert.deepEqual(read("kimi-capture-session_abc.json"), { byteOffset: 42 });
   assert.deepEqual(read("kimi-subagent-explore.json"), { ovSessionId: "kimi-x__subagent-explore" });
-  // Pre-existing prefixed file wins; legacy copy parked, not overwritten.
-  assert.deepEqual(read("kimi-daily-stats.json"), { date: "2026-08-20", archives: 5 });
-  assert.deepEqual(read(join("kimi-retired", "daily-stats.json")), { date: "2026-08-19", archives: 4 });
+  assert.deepEqual(read("daily-stats.json"), { date: "2026-08-19", archives: 4 });
   assert.deepEqual(read(join("kimi-retired", "ws-peer-session_old.json")), { peerId: "-Users-gamesme", source: "workspace" });
   assert.deepEqual(read("grok-capture-xyz.json"), { byteOffset: 7 });
 
@@ -225,11 +225,12 @@ test("D-5: legacy state files migrate losslessly, other hosts untouched", async 
   for (const name of Object.keys(legacy)) {
     assert.ok(!remaining.includes(name), `legacy ${name} moved out`);
   }
+  assert.ok(remaining.includes("daily-stats.json"), "unmarked daily-stats stays in place");
   assert.ok(remaining.includes("grok-capture-xyz.json"), "grok file untouched");
 
   // Idempotent: a second import changes nothing.
   await import(join(SCRIPTS, "lib", "state.mjs") + `?t=${Date.now()}-2`);
-  assert.deepEqual(read("kimi-last-recall.json"), { count: 3, ts: 111 });
+  assert.deepEqual(read("kimi-last-recall.json"), { count: 3, kimi_session_id: "s-legacy", ts: 111 });
 });
 
 test("payload: auto-recall extracts prompt text from 0.38.0 parts array", async () => {
@@ -276,4 +277,67 @@ test("D-5: auto-recall writes kimi-prefixed state only", async () => {
   } finally {
     server.close();
   }
+});
+
+test("MEDIUM-1: migration never claims another host's unprefixed files", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-claim-"));
+  const stateDir = join(sandbox, "state");
+  mkdirSync(stateDir, { recursive: true });
+
+  const write = (name, data) => writeFileSync(join(stateDir, name), JSON.stringify(data));
+
+  // Claude Code's snapshots — same unprefixed names we used to write, but
+  // carrying Claude's identity markers (observed live on 2026-08-20).
+  write("last-capture.json", { ov_session_id: "cc-9750e370-d1ab", cc_session_id: "9750e370-d1ab", turns_captured: 9 });
+  write("last-recall.json", { cc_session_id: "9750e370-d1ab", count: 4 });
+  write("last-session-event.json", { cc_session_id: "9750e370-d1ab", source: "resume" });
+  // Unmarked files carry no ownership evidence either way — must be left
+  // alone to rebuild naturally, not claimed.
+  write("daily-stats.json", { date: "2026-08-19", archives: 4 });
+  write("context-face.json", { legacy: true });
+  write("recall-digest.json", { hash: "abc" });
+  // Positively kimi-owned legacy files — these SHOULD still be claimed.
+  write("capture-session_abc.json", { byteOffset: 42 });
+  write("subagent-explore.json", { ovSessionId: "kimi-x__subagent-explore" });
+
+  process.env.OPENVIKING_HOME = sandbox;
+  await import(join(SCRIPTS, "lib", "state.mjs") + `?t=${Date.now()}`);
+
+  const remaining = readdirSync(stateDir);
+  // Foreign unprefixed files stay exactly where they were.
+  for (const name of ["last-capture.json", "last-recall.json", "last-session-event.json"]) {
+    assert.ok(remaining.includes(name), `foreign ${name} must stay in place`);
+    assert.ok(
+      !remaining.includes(`kimi-${name}`),
+      `foreign ${name} must NOT be claimed as kimi-${name}`,
+    );
+  }
+  // Unmarked files are not claimed either — no positive ownership evidence.
+  for (const name of ["daily-stats.json", "context-face.json", "recall-digest.json"]) {
+    assert.ok(remaining.includes(name), `unmarked ${name} must stay in place`);
+    assert.ok(!remaining.includes(`kimi-${name}`), `unmarked ${name} must NOT be claimed`);
+  }
+  // Sanity: the positively-owned families still migrate.
+  assert.ok(remaining.includes("kimi-capture-session_abc.json"), "kimi capture cursor claimed");
+  assert.ok(remaining.includes("kimi-subagent-explore.json"), "kimi subagent state claimed");
+});
+
+test("MEDIUM-1: readJsonState treats a mis-claimed foreign snapshot as absent", async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-readsniff-"));
+  const stateDir = join(sandbox, "state");
+  mkdirSync(stateDir, { recursive: true });
+  // Simulates the bad by-name claim that happened on 2026-08-20: a kimi-*
+  // file whose content is actually Claude's.
+  writeFileSync(join(stateDir, "kimi-last-capture.json"),
+    JSON.stringify({ ov_session_id: "cc-9750e370", cc_session_id: "9750e370", turns_captured: 9 }));
+  writeFileSync(join(stateDir, "kimi-last-recall.json"),
+    JSON.stringify({ count: 2, kimi_session_id: "s-real" }));
+
+  process.env.OPENVIKING_HOME = sandbox;
+  const state = await import(join(SCRIPTS, "lib", "state.mjs") + `?t=${Date.now()}`);
+
+  assert.equal(state.readJsonState("kimi-last-capture.json"), null,
+    "foreign payload under a kimi-* name must read as absent");
+  assert.deepEqual(state.readJsonState("kimi-last-recall.json"), { count: 2, kimi_session_id: "s-real" },
+    "own payload still reads normally");
 });
