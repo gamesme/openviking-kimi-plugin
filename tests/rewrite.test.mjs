@@ -232,6 +232,34 @@ test("D-5: legacy state files migrate losslessly, other hosts untouched", async 
   assert.deepEqual(read("kimi-last-recall.json"), { count: 3, ts: 111 });
 });
 
+test("payload: auto-recall extracts prompt text from 0.38.0 parts array", async () => {
+  const { server, requests, port } = await startRecordingServer();
+  const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-prompt-"));
+  try {
+    const marker = "unique prompt marker zebra-4281";
+    const { code } = await runHook("auto-recall.mjs", {
+      stdin: JSON.stringify({
+        hook_event_name: "UserPromptSubmit",
+        session_id: "s-parts",
+        cwd: "/tmp",
+        // 0.38.0 shape: prompt is a content parts array, not a string.
+        prompt: [{ type: "text", text: marker }],
+        is_steer: false,
+      }),
+      env: baseEnv(port, sandbox),
+    });
+    assert.equal(code, 0);
+    const hits = requests.filter((r) => r.body.includes(marker));
+    assert.ok(hits.length > 0, "search request carries the real prompt text, not '[object Object]'");
+    assert.ok(
+      !requests.some((r) => r.body.includes("[object Object]")),
+      "no stringified-object query leaks into requests",
+    );
+  } finally {
+    server.close();
+  }
+});
+
 test("D-5: auto-recall writes kimi-prefixed state only", async () => {
   const { server, port } = await startRecordingServer();
   const sandbox = mkdtempSync(join(tmpdir(), "ov-kimi-recall-state-"));

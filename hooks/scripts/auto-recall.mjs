@@ -44,6 +44,23 @@ function approve(msg) {
   if (msg) process.stdout.write(msg + "\n");
 }
 
+/**
+ * Extract plain text from a UserPromptSubmit prompt value. In 0.38.0 the
+ * payload carries the structured content parts array; older builds sent a
+ * plain string. Returns "" for anything unrecognized.
+ */
+function promptText(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .filter((part) => part && part.type === "text" && typeof part.text === "string")
+      .map((part) => part.text)
+      .join(" ");
+  }
+  if (value && typeof value === "object" && typeof value.text === "string") return value.text;
+  return "";
+}
+
 // ---------------------------------------------------------------------------
 // Ranking (ported from openclaw-plugin/memory-ranking.ts)
 // ---------------------------------------------------------------------------
@@ -346,13 +363,15 @@ async function main() {
     return;
   }
 
-  // The Kimi UserPromptSubmit payload field for the prompt text is not
-  // documented; read defensively and dump keys when debugging.
+  // 0.38.0 payload (verified live + against the binary's runPromptSubmitHook):
+  // `prompt` is the message CONTENT — an array of parts like
+  // [{type:"text", text:"..."}], not a plain string. Older/defensive shapes
+  // (plain string, {text}, user_prompt/userPrompt/text) are still accepted.
   if (cfg.debug) {
     log("stdin_keys", { keys: Object.keys(input || {}) });
   }
-  const userPrompt = String(
-    input.prompt ?? input.user_prompt ?? input.userPrompt ?? input.text ?? "",
+  const userPrompt = promptText(
+    input.prompt ?? input.user_prompt ?? input.userPrompt ?? input.text,
   ).trim();
   const sessionId = input.session_id;
   const cwd = input.cwd;
