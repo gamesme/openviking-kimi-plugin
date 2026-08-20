@@ -17,7 +17,7 @@
  * file. Stale entries (older than maxAgeMs) read as null.
  */
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -95,12 +95,13 @@ export function migrateLegacyState() {
         || LEGACY_PREFIXES.some((p) => name.startsWith(p));
       if (!isLegacy) continue;
       const target = join(STATE_DIR, HOST_PREFIX + name);
-      try {
-        renameSync(join(STATE_DIR, name), target);
-      } catch {
-        // Target likely exists already — park the legacy copy instead.
+      if (existsSync(target)) {
+        // Prefixed target already has data — park the legacy copy instead of
+        // overwriting (POSIX rename would silently clobber the target).
         retire(name);
+        continue;
       }
+      renameSync(join(STATE_DIR, name), target);
     } catch { /* best effort per file */ }
   }
 }

@@ -28,6 +28,7 @@ const SCRIPTS = join(PLUGIN_ROOT, "hooks", "scripts");
 const HOOKS = [
   "auto-recall.mjs",
   "auto-capture.mjs",
+  "abend-capture.mjs",
   "session-start.mjs",
   "pre-compact.mjs",
   "session-end.mjs",
