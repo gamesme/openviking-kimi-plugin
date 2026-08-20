@@ -22,7 +22,6 @@ import { isPluginEnabled, loadConfig } from "./config.mjs";
 import { createLogger } from "./debug-log.mjs";
 import { deriveOvSessionId, isBypassed } from "./lib/ov-session.mjs";
 import { writeJsonState } from "./lib/state.mjs";
-import { getEffectivePeerId } from "./lib/workspace-peer.mjs";
 
 // Lazy config/logger so importing this module (from subagent-stop.mjs) has no
 // side effects; they are only initialized on direct execution.
@@ -84,7 +83,6 @@ async function main() {
   const sessionId = input.session_id;
   const subagentId = extractSubagentId(input);
   const cwd = input.cwd;
-  const effectivePeer = getEffectivePeerId(config, { sessionId, cwd });
 
   if (!sessionId || !subagentId) {
     log("skip", { reason: "missing session_id or subagent id" });
@@ -106,12 +104,11 @@ async function main() {
     parentSessionId: sessionId,
     subagentId,
     ovSessionId,
-    peerId: effectivePeer.peerId,
-    peerSource: effectivePeer.source,
+    peerId: config.peerId,
     startedAt: Date.now(),
   });
 
-  log("start", { subagentId, ovSessionId, peerSource: effectivePeer.source });
+  log("start", { subagentId, ovSessionId, peerId: config.peerId });
   approve();
 }
 

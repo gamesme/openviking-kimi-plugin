@@ -39,7 +39,6 @@ import {
 import { maybeDetach, readHookStdin } from "./lib/async-writer.mjs";
 import { readJsonState, writeJsonState } from "./lib/state.mjs";
 import { findWireTranscript, readTranscriptFromOffset } from "./lib/transcript.mjs";
-import { getEffectivePeerId } from "./lib/workspace-peer.mjs";
 import { sendSessionMessages } from "./shared/batch-send.mjs";
 
 if (!isPluginEnabled()) {
@@ -263,7 +262,6 @@ async function main() {
   const sessionId = input.session_id || "unknown";
   const cwd = input.cwd;
   const ovSessionId = sessionId !== "unknown" ? deriveOvSessionId(sessionId) : null;
-  const effectivePeer = getEffectivePeerId(cfg, { sessionId, cwd });
 
   if (isBypassed(cfg, { sessionId, cwd })) {
     log("skip", { reason: "bypass_session_pattern" });
@@ -275,7 +273,7 @@ async function main() {
   // version adds it, and otherwise locate wire.jsonl from the session_id.
   const transcriptPath = (typeof input.transcript_path === "string" && input.transcript_path)
     || findWireTranscript({ sessionId, agentName: "main" });
-  log("start", { sessionId, ovSessionId, transcriptPath, peerSource: effectivePeer.source });
+  log("start", { sessionId, ovSessionId, transcriptPath, peerId: cfg.peerId });
 
   if (!transcriptPath || !ovSessionId) {
     log("skip", { stage: "input_check", reason: "no wire.jsonl or session_id" });
@@ -367,10 +365,10 @@ async function main() {
   const health = await fetchJSON("/health");
   let result;
   if (health.ok) {
-    result = await pushTurnsToOv(ovSessionId, captureTurns, effectivePeer.peerId);
+    result = await pushTurnsToOv(ovSessionId, captureTurns, cfg.peerId);
   } else if (isRetryableFailure(health)) {
     logError("health_check", "server unreachable or unhealthy; enqueuing capture");
-    result = await enqueueTurnsToPending(ovSessionId, captureTurns, effectivePeer.peerId);
+    result = await enqueueTurnsToPending(ovSessionId, captureTurns, cfg.peerId);
     log("push_turns", {
       ovSessionId,
       ok: result.ok,

@@ -15,16 +15,18 @@ import { loadConfig } from "../hooks/scripts/config.mjs";
 import { createLogger } from "../hooks/scripts/debug-log.mjs";
 import { buildMcpProxyConfig } from "../hooks/scripts/shared/mcp-proxy-config.mjs";
 import { createOpenVikingMcpProxy } from "../hooks/scripts/shared/mcp-proxy-core.mjs";
-import { resolveEffectivePeerId } from "../hooks/scripts/shared/workspace-peer.mjs";
 
 function readProxyConfig() {
   const cfg = loadConfig();
+  // Peer identity comes from the same pinned config the hooks use (env →
+  // ovcli.conf plugin.kimi.peerId → "kimi") — never derived from cwd, so the
+  // proxy and the hooks cannot drift onto different peers.
   return buildMcpProxyConfig({
     baseUrl: cfg.baseUrl,
     apiKey: cfg.apiKey,
     account: cfg.accountId,
     user: cfg.userId,
-    peerId: resolveEffectivePeerId({ cfg, cwd: process.cwd() }).peerId,
+    peerId: cfg.peerId,
     userAgent: cfg.userAgent,
     timeoutMs: cfg.timeoutMs,
     debug: cfg.debug,

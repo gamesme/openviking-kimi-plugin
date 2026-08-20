@@ -26,7 +26,6 @@ import { createLogger } from "./debug-log.mjs";
 import { deriveOvSessionId, isBypassed, makeFetchJSON } from "./lib/ov-session.mjs";
 import { writeJsonState } from "./lib/state.mjs";
 import { createHostCompressor } from "./lib/host-compressor.mjs";
-import { getEffectivePeerId } from "./lib/workspace-peer.mjs";
 import { buildServerAssembledBlock } from "./shared/recall-core.mjs";
 
 if (!isPluginEnabled()) {
@@ -353,7 +352,6 @@ async function main() {
   ).trim();
   const sessionId = input.session_id;
   const cwd = input.cwd;
-  const effectivePeer = getEffectivePeerId(cfg, { sessionId, cwd });
   log("start", {
     query: userPrompt.slice(0, 200),
     queryLength: userPrompt.length,
@@ -362,7 +360,7 @@ async function main() {
       scoreThreshold: cfg.scoreThreshold,
       recallMaxContentChars: cfg.recallMaxContentChars,
       recallTokenBudget: cfg.recallTokenBudget,
-      peerSource: effectivePeer.source,
+      peerId: cfg.peerId,
       recallPeerScope: cfg.recallPeerScope,
     },
   });
@@ -394,7 +392,7 @@ async function main() {
   const ovSessionId = sessionId && sessionId !== "unknown" ? deriveOvSessionId(sessionId) : "";
   const endpointBlock = await recallViaServerAssembly(
     userPrompt,
-    effectivePeer.peerId,
+    cfg.peerId,
     ovSessionId,
   );
   if (endpointBlock !== null) {
@@ -418,7 +416,7 @@ async function main() {
   }
 
   const perSourceLimit = Math.max(cfg.recallLimit * 2, 8);
-  const raw = await searchAllSources(userPrompt, perSourceLimit, effectivePeer.peerId);
+  const raw = await searchAllSources(userPrompt, perSourceLimit, cfg.peerId);
   if (raw.length === 0) {
     log("skip", { reason: "no results" });
     writeRecallState({ count: 0, reason: "no_results", kimi_session_id: sessionId });
@@ -445,7 +443,7 @@ async function main() {
     return;
   }
 
-  const built = await buildInjectionBlock(picked, effectivePeer.peerId);
+  const built = await buildInjectionBlock(picked, cfg.peerId);
   writeRecallState({
     count: picked.length,
     content_items: built?.contentCount ?? 0,

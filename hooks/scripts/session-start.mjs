@@ -35,7 +35,6 @@ import {
 import { replayPending } from "./lib/pending-queue.mjs";
 import { buildProfileBlock, estimateTokens } from "./lib/profile-inject.mjs";
 import { writeJsonState } from "./lib/state.mjs";
-import { getEffectivePeerId } from "./lib/workspace-peer.mjs";
 
 if (!isPluginEnabled()) {
   process.exit(0);
@@ -99,8 +98,7 @@ async function main() {
   const source = input.source || "startup";
   const sessionId = input.session_id;
   const cwd = input.cwd;
-  const effectivePeer = getEffectivePeerId(cfg, { sessionId, cwd });
-  log("start", { source, sessionId, peerSource: effectivePeer.source });
+  log("start", { source, sessionId, peerId: cfg.peerId });
 
   if (isBypassed(cfg, { sessionId, cwd })) {
     log("skip", { reason: "bypass_session_pattern" });
@@ -140,7 +138,7 @@ async function main() {
   let profile = null;
   if (!cfg.noAutoInject) {
     try {
-      profile = await buildProfileBlock(fetchJSON, cfg.profileTokenBudget, effectivePeer.peerId);
+      profile = await buildProfileBlock(fetchJSON, cfg.profileTokenBudget, cfg.peerId);
     } catch (err) {
       logError("profile_inject", err);
     }

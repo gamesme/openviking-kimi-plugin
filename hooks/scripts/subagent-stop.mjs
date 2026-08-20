@@ -28,7 +28,6 @@ import {
 import { maybeDetach, readHookStdin } from "./lib/async-writer.mjs";
 import { readJsonState, statePath } from "./lib/state.mjs";
 import { findWireTranscript, readFullTranscript } from "./lib/transcript.mjs";
-import { getEffectivePeerId } from "./lib/workspace-peer.mjs";
 import { sendSessionMessages } from "./shared/batch-send.mjs";
 import { extractSubagentId, subagentStateName } from "./subagent-start.mjs";
 
@@ -43,12 +42,11 @@ function approve() {
   // Silent: stdout would be appended to the conversation context.
 }
 
-function peerIdFromSubagent(subagentId, state, sessionId, cwd) {
-  if (cfg.peerId) return cfg.peerId;
-  if (state?.peerId) return state.peerId;
-  const effectivePeer = getEffectivePeerId(cfg, { sessionId, cwd });
-  if (effectivePeer.peerId) return effectivePeer.peerId;
-  return String(subagentId || "").replace(/[^A-Za-z0-9._-]/g, "-") || null;
+// Peer identity is pinned by config (env → ovcli.conf plugin.kimi.peerId →
+// "kimi"); a state record written before that fix may carry a stale derived
+// value, so config always wins.
+function peerIdFromSubagent(state) {
+  return cfg.peerId || state?.peerId || null;
 }
 
 async function pushTurns(ovSessionId, turns, { peerId = null, enqueueOnly = false } = {}) {
@@ -185,7 +183,7 @@ async function main() {
     return;
   }
 
-  const peerId = peerIdFromSubagent(subagentId, state, sessionId, cwd);
+  const peerId = peerIdFromSubagent(state);
   const health = await makeFetchJSON(cfg)("/health");
   let result;
   if (health.ok) {

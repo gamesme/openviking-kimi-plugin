@@ -28,8 +28,7 @@
  *     OPENVIKING_RESUME_CONTEXT_BUDGET
  *   Lifecycle / behavior:
  *     OPENVIKING_TIMEOUT_MS, OPENVIKING_CAPTURE_TIMEOUT_MS, OPENVIKING_WRITE_PATH_ASYNC,
- *     OPENVIKING_BYPASS_SESSION, OPENVIKING_BYPASS_SESSION_PATTERNS (CSV),
- *     OPENVIKING_WORKSPACE_PEER
+ *     OPENVIKING_BYPASS_SESSION, OPENVIKING_BYPASS_SESSION_PATTERNS (CSV)
  *   Profile injection (session_start):
  *     OPENVIKING_NO_AUTO_INJECT, OPENVIKING_PROFILE_TOKEN_BUDGET
  *   Misc:
@@ -46,6 +45,16 @@ import { HARNESS_KEYS, loadPluginSettings, normalizeRewriteMode } from "./shared
 
 const DEFAULT_OV_CONF_PATH = join(homedir(), ".openviking", "ov.conf");
 const DEFAULT_OVCLI_CONF_PATH = join(homedir(), ".openviking", "ovcli.conf");
+
+/**
+ * This plugin's peer identity is pinned: it always writes to and reads from
+ * peers/kimi/. Resolution order: OPENVIKING_PEER_ID env → ovcli.conf
+ * plugin.kimi.peerId (merged into the kimi_code settings) → this default.
+ * There is deliberately NO cwd-derived fallback — deriving the peer from the
+ * working directory once wrote memories into a garbage peer ("-Users-gamesme",
+ * 2026-08-20) and is banned outright.
+ */
+export const DEFAULT_PEER_ID = "kimi";
 const USER_AGENT = buildUserAgent(
   "kimi-code",
   readManifestVersion(new URL("../../kimi.plugin.json", import.meta.url)),
@@ -183,8 +192,8 @@ export function loadConfig() {
 
   const peerId = str(process.env.OPENVIKING_PEER_ID, null)
     || str(kc.peerId, null)
-    || str(kc.peer_id, "");
-  const workspacePeer = envBool("OPENVIKING_WORKSPACE_PEER") ?? (kc.workspacePeer !== false);
+    || str(kc.peer_id, null)
+    || DEFAULT_PEER_ID;
   const recallPeerScopeRaw = str(
     process.env.OPENVIKING_RECALL_PEER_SCOPE,
     str(kc.recallPeerScope, "all"),
@@ -228,7 +237,6 @@ export function loadConfig() {
     accountId,
     userId,
     peerId,
-    workspacePeer,
     timeoutMs,
     userAgent: USER_AGENT,
 
