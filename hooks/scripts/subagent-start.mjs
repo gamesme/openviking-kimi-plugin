@@ -17,9 +17,9 @@
  * fire — SubagentStart/Stop are the only two events we see for subagents.
  */
 
-import { fileURLToPath } from "node:url";
 import { isPluginEnabled, loadConfig } from "./config.mjs";
 import { createLogger } from "./debug-log.mjs";
+import { isMainModule } from "./lib/main-guard.mjs";
 import { deriveOvSessionId, isBypassed } from "./lib/ov-session.mjs";
 import { writeJsonState } from "./lib/state.mjs";
 
@@ -117,6 +117,6 @@ function runMain() {
   main().catch((err) => { logError("uncaught", err); approve(); });
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMainModule(import.meta.url)) {
   runMain();
 }

@@ -37,6 +37,7 @@ import {
   makeFetchJSON,
 } from "./lib/ov-session.mjs";
 import { maybeDetach, readHookStdin } from "./lib/async-writer.mjs";
+import { isMainModule } from "./lib/main-guard.mjs";
 import { readJsonState, writeJsonState } from "./lib/state.mjs";
 import { findWireTranscript, readTranscriptFromOffset } from "./lib/transcript.mjs";
 import { sendSessionMessages } from "./shared/batch-send.mjs";
@@ -259,6 +260,19 @@ async function main() {
   if (cfg.debug) {
     log("stdin_keys", { keys: Object.keys(input || {}) });
   }
+  await captureIncrementalTurns(input);
+}
+
+/**
+ * Incrementally capture new wire.jsonl turns into the persistent OV session.
+ *
+ * Exported so abend-capture.mjs (Interrupt / StopFailure) can run the exact
+ * same capture for turns that never reached a Stop hook. `terminationReason`,
+ * when set, is appended as a marker text part on the last captured turn and
+ * recorded in the capture state, so abnormally ended turns are
+ * distinguishable from normal Stop captures in OV.
+ */
+export async function captureIncrementalTurns(input, { terminationReason = "" } = {}) {
   const sessionId = input.session_id || "unknown";
   const cwd = input.cwd;
   const ovSessionId = sessionId !== "unknown" ? deriveOvSessionId(sessionId) : null;
@@ -362,6 +376,13 @@ async function main() {
     combinedLength: combined.length,
   });
 
+  // Abend path (Interrupt / StopFailure): tag the last captured turn so the
+  // abnormally ended turn is distinguishable from a normal Stop capture.
+  if (terminationReason && captureTurns.length > 0) {
+    const last = captureTurns[captureTurns.length - 1];
+    last.parts.push({ type: "text", text: `[turn terminated: ${terminationReason}]` });
+  }
+
   const health = await fetchJSON("/health");
   let result;
   if (health.ok) {
@@ -393,6 +414,7 @@ async function main() {
       total_message_count: 0,
       ov_session_id: ovSessionId,
       kimi_session_id: sessionId,
+      termination_reason: terminationReason || undefined,
     });
     approve();
     return;
@@ -430,6 +452,7 @@ async function main() {
       total_message_count: 0,
       ov_session_id: ovSessionId,
       kimi_session_id: sessionId,
+      termination_reason: terminationReason || undefined,
     });
     approve();
     return;
@@ -487,6 +510,7 @@ async function main() {
     total_message_count: totalMessageCount,
     ov_session_id: ovSessionId,
     kimi_session_id: sessionId,
+    termination_reason: terminationReason || undefined,
   });
 
   // Cross-session daily counter — number of archives produced today across
@@ -502,4 +526,8 @@ async function main() {
   approve();
 }
 
-main().catch((err) => { logError("uncaught", err); approve(); });
+// Guarded so abend-capture.mjs can import captureIncrementalTurns without
+// running the Stop-hook flow.
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => { logError("uncaught", err); approve(); });
+}

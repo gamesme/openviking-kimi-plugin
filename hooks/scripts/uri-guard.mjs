@@ -17,6 +17,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { isMainModule } from "./lib/main-guard.mjs";
 import { buildGuardMessage, findVikingUri, normalizeToolName } from "./shared/uri-guard.mjs";
 
 const TOOL_HINTS = {
@@ -70,6 +71,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (isMainModule(import.meta.url)) {
   main();
 }

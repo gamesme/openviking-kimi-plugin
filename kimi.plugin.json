@@ -54,6 +54,16 @@
       "timeout": 45
     },
     {
+      "event": "Interrupt",
+      "command": "node ./hooks/scripts/abend-capture.mjs",
+      "timeout": 45
+    },
+    {
+      "event": "StopFailure",
+      "command": "node ./hooks/scripts/abend-capture.mjs",
+      "timeout": 45
+    },
+    {
       "event": "PreCompact",
       "matcher": "manual|auto",
       "command": "node ./hooks/scripts/pre-compact.mjs",
